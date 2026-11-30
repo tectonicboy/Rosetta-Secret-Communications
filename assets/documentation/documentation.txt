@@ -89,17 +89,21 @@ CHAPTER VIII: Build system and installation...............................
 24. User installation.....................................................
 
 CHAPTER IX: Rosetta Security Scheme.......................................
-25. Overview of the security scheme.......................................
-26. Full detailed security scheme.........................................
-27. Weaknesses & future hardening opportunities...........................
+25. Beginnings in the cryptography construction...........................
+26. Registration & save file holding a user's cryptographic artifacts.....
+27. Login, server connection, sending public keys via short-term keys.....
+28. Chatrooms: Creating, joining, leaving and closing them................
+29. Messages: 2-layer encryption, client + server authentication, nonces..
+30. Generating & validating cryptographic signatures for authentication...
+31. Future security hardening opportunities...............................
 
 CHAPTER X: Advanced system performance analysis & optimizations...........
-28. Current state of Rosetta's performance and small optimizations........
-29. Detailed optimization experiments & produced write-ups................
+32. Current state of Rosetta's performance and small optimizations........
+33. Detailed optimization experiments & produced write-ups................
 
 CHAPTER XI: Future plans & potential for the project......................
-30. Kernel bypass networking..............................................
-31. Emergency radio communicator embedded device..........................
+34. Kernel bypass networking..............................................
+35. Emergency radio communicator embedded device..........................
 
 ################################################################################
 ################################################################################
@@ -1573,3 +1577,134 @@ know the server's private key. This will be figured out at release time.
 ################################################################################
 
 CHAPTER IX: Rosetta Security Scheme
+--------------------------------------------------------------------------------
+
+This chapter provides the exact security construction that Rosetta uses to
+achieve its mission of providing a channel for secret communications. It gives
+every utilized mathematical formula, cryptography algorithm, concrete technical
+details of how Rosetta implements them and ideas for future security hardening.
+
+It assumes the reader knows nothing about cryptography, just like I knew nothing
+about cryptography when I started this project.
+
+The focus is on pure cryptography constructions and requirements, without too
+much explanation for how they can be implemented on any platform in practice. Of
+course, implementation details are given for how Rosetta does it on GNU/Linux.
+
+Before getting into the meat and potatoes of it, a big thank you to fgrieu,
+moderator at Cryptography Stack Exchange, for giving substantial and priceless
+help with the cryptography.
+
+The chapter is divided into 7 parts:
+
+25. Beginnings in the cryptography construction.
+26. Registration & save file holding a user's cryptographic artifacts.
+27. Login, server connection, sending public keys via short-term keys.
+28. Chatrooms: Creating, joining, leaving and closing them.
+29. Messages: 2-layer encryption, client + server authentication, nonces.
+30. Generating & validating cryptographic signatures for authentication.
+31. Future security hardening opportunities.
+
+Will be as concise and straight to the point as possible.
+
+25. Beginnings in the cryptography construction.
+================================================
+
+Everything begins by finding a special pair of big prime numbers M and Q, where
+Q is much smaller than M and exactly divides (M - 1). The number that multiplies
+Q to get (M - 1) is called AUX. Pseudorandom numbers can be sampled from a
+source deemed adequate, such as /dev/urandom on GNU/Linux. These two primes are
+used in the Diffie Hellman shared secret scheme, so they are referred to as
+"the DH primes" in some places throughout the project.
+
+Size of DH prime Q: 320-bit
+Size of DH prime M: 3072-bit
+
+Implementation detail:
+----------------------
+The program src/tools/find-new-dh-primes.c is used by Rosetta to find new such
+pairs of primes. It first samples pseudorandom Q's from /dev/urandom until a
+prime is found. The most significant bit is set before checking to guarantee the
+required size. After a prime Q is found, the program multiplies it by
+pseudorandom intermediate numbers of the appropriate size (bitsize of M minus
+bitsize of Q, since the result of multiplying two binary numbers is of a bitsize
+equal to the two multiplicands' bitsizes added together) until the result of the
+multiplication plus 1 is a prime number.
+
+This intermediate is AUX, so Q * AUX = (M - 1). The program uses multithreading
+to check several primes at once, using Rabin-Miller Primality Check, part of the
+big integer library. The user of this finder program specifies how many threads
+it should use, each thread checking one number for primality.
+----------------------
+
+Afterward, a generator number called G is computed from M and Q:
+
+G = [2 ^ ((M - 1) / Q)] mod M
+
+Remember, ((M - 1) / Q) is simply AUX. The generator G ends up being of about
+the same bitwidth as that of M, since it is taken modulo M.
+
+These 3 numbers - M, Q, G - are long term, sit both in the server and clients,
+are always used during their operation and can be known to the public without
+security consequences. They form the basis for Diffie Hellman shared secrets.
+
+The Montgomery space representative of G is called Gm, it's used in Montgomery
+Modular Multiplication and Powering.
+
+26. Registration & save file holding a user's cryptographic artifacts.
+======================================================================
+
+This phase involves using the established constants M, Q, G to generate public
+keys from pseudorandom private keys.
+
+Before a user can even make a local registration and utilize Rosetta, the server
+does a one time generation of its own long-term private/public key pair (b, B):
+
+Private key b = pseudorandom of the same bitwidth as that of Q.
+Public  key B = G^b mod M
+
+Implementation detail:
+----------------------
+Montgomery modular powering is used to compute public keys like B, with Gm - G's
+Montgomery form. The algorithm is part of the big integer library.
+----------------------
+
+The server's long-term public key B is then present in all client installations.
+
+For a user to register, this doesn't mean having an entry in a central Rosetta
+database or anything like that - it's purely a local file that gets created on
+the user's own machine and stores their cryptographic artifacts. There are no
+identities for anybody in the system, everyone picks a new codename for each
+chat session, which will have been agreed upon ahead of time with their friends.
+
+The user registration procedure is as follows:
+
+1. Client generates the user's pseudorandom private key, a, of Q's bitwidth:
+   a = pseudorandom of the same bitwidth as that of Q.
+
+2. Client computes the user's long-term public key A, similar to the server:
+   A = G^a mod M
+
+3. Protect the user private key with password-guarded encryption using Blake2b,
+   ChaCha20 and Argon2id, all 3 implemented in the cryptography library:
+
+    3.1. Ask the user to enter a new password 5 to 15 ASCII characters.
+    3.2. Zero-extend the user's password to 16 bytes.
+    3.3. Generate a pseudorandom 8-byte string S.
+    3.4. Feed the user's public key, A, to Blake2b giving a 64-byte output hash.
+    3.5. Concatenate S with the Blake2b-emitted hash to produce Argon2id's Salt.
+    3.6. Set further Argon2id parameters:
+            - y = 0x02    : The type of argon2 algorithm. 0x02 for Argon2id.
+            - v = 0x13    : Argon2 version number. It's always 0x13.
+            - t = 1       : Number of passes to do.
+            - m = 2097000 : Amount of memory to use in kibibytes, 2 GiB here.
+            - T = 64      : How many bytes of output we want from Argon2id.
+            - p = 4       : Number of software threads to use.
+    3.7. Client runs Argon2id with these parameters, outputting a 64-byte tag T.
+    3.8. Let V be the most significant 32 bytes of T.
+    3.9. Use V as the key in ChaCha20, along with a pseudorandom 16-byte Nonce
+         and no counter to encrypt the user's private key. Produces the
+         encrypted private key a'.
+
+4. Store locally on the user's filesystem in a new save file: (Nonce, A, S, a').
+
