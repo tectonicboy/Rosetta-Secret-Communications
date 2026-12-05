@@ -1660,8 +1660,8 @@ keys from pseudorandom private keys.
 Before a user can even make a local registration and utilize Rosetta, the server
 does a one time generation of its own long-term private/public key pair (b, B):
 
-Private key b = pseudorandom of the same bitwidth as that of Q.
-Public  key B = G^b mod M
+Server Private key b = pseudorandom of the same bitwidth as that of Q.
+Server Public  key B = G^b mod M
 
 Implementation detail:
 ----------------------
@@ -1692,7 +1692,7 @@ The user registration procedure is as follows:
     3.2. Zero-extend the user's password to 16 bytes.
     3.3. Generate a pseudorandom 8-byte string S.
     3.4. Feed the user's public key, A, to Blake2b giving a 64-byte output hash.
-    3.5. Concatenate S with the Blake2b-emitted hash to produce Argon2id's Salt.
+    3.5. Concatenate S with the hash (after S itself), produces Argon2id's Salt.
     3.6. Set further Argon2id parameters:
             - y = 0x02    : The type of argon2 algorithm. 0x02 for Argon2id.
             - v = 0x13    : Argon2 version number. It's always 0x13.
@@ -1708,3 +1708,104 @@ The user registration procedure is as follows:
 
 4. Store locally on the user's filesystem in a new save file: (Nonce, A, S, a').
 
+27. Login, server connection, sending public keys via short-term keys.
+======================================================================
+
+Login is the client initialization procedure that gets the user to a point
+where they are ready to make a chat room or join one, after starting Rosetta.
+It loads the save file that was generated during registration and uses the
+cryptographic artifacts therein to validate the user's own identity locally,
+as the user's private key is protected by a password that is the initial seed
+that ends up decrypting the saved private key. Then, a connection with the
+Rosetta server is attempted to be established, upon which, the user's public
+key is sent to the server in encrypted form, via a short term pair of keys.
+
+The user login procedure is as follows:
+
+1. User enters their password. Sanitize its length, zero extend it to 16 bytes.
+2. Load the user's public key A, feed it to Blake2b, output is a 64-byte hash.
+3. Load S, concatenate it with the hash (after S itself), gives Argon2id's Salt.
+4. Set the other Argon2id parameters to be the same as in registration step 3.6.
+5. Execute Argon2id with the given password. Output is a 64-byte tag T.
+6. Let V be the most significant 32 bytes of T.
+7. Execute ChaCha20 with the following parameters:
+    - Nonce : Loaded 16-byte nonce from the savefole
+    - Key   : V
+    - input : Encrypted user's private key a'
+    - output: Decrypted user's private key, a, revealed.
+8. Compute a public key A' from the revealed private key: A' = G^a mod M
+9. If A' exactly matches the stored user's public key A, login succeeds.
+
+Upon a successful login, the Login Handshake with the server begins.
+
+The Login Handshake with the server is as follows:
+
+1.  Client generates a new, short-term pair of public/private keys (A_s,a_s)
+    in exactly the same way as the long-term key pair was created.
+
+2.  Client sends the server its short-term public key A_s in the clear.
+
+3.  Server checks the received key A_s: (0 < A_s < M) AND (A_s^(M/Q) mod M == 1)
+    then generates its own short-term pair of public/private keys (B_s,b_s),
+    again in the same way the long-term key pairs are generated.
+
+4.  Server computes a short-term shared secret:  X_s = A_s^b_s mod M.
+
+5.  Server extracts from that secret two 32-byte short-term keys (KAB_s,KBA_s),
+    a short-term 32-byte signature block Y_s and a short-term 12-byte ChaCha
+    Nonce N_s, in that order, starting from the first byte of X_s:
+
+    KAB_s = X[0  .. 31 ]
+    KBA_s = X[32 .. 63 ]
+    Y_s   = X[64 .. 95 ]
+    N_s   = X[96 .. 107]
+
+6.  Server computes a Schnorr signature on the short-term signature block Y_s,
+    using its LONG-TERM private key b, yielding the signature SB.
+
+7.  Server replies to the client with the payload (B_s, SB).
+8.  Client checks the received key B_s: (0 < B_s < M) AND (B_s^(M/Q) mod M == 1)
+9.  Client generates its own short-term shared secret: X_s = B_s^a_s mod M.
+10. Client extracts the same 4 artifacts from the shared secret as in step 5.
+11. Client uses server's long-term public key B, to verify the signature on Y_s.
+
+12. Client uses key KAB_s and nonce N_s (from the short-term shared secret) in
+    ChaCha20 to encipher its long-term public key A, yielding encrypted key A_x.
+
+13. Client uses HMAC authentication code with A_x as input:
+
+    H    = Unkeyed BLAKE2B
+    B    = input  block size of BLAKE2B =  64 bytes
+    L    = output block size of BLAKE2B = 128 bytes
+    K    = KAB_s
+    text = A_x
+
+    HMAC Step 1: ipad = buffer of 0x36 repeated B=64 times.
+    HMAC Step 2: opad = buffer of 0x5c repeated B=64 times.
+    HMAC Step 3: HMAC key K is zero-extended to B bytes.
+    HMAC Step 4: buffer_1 = K0 XOR ipad.
+    HMAC Step 5: buffer_2 = buffer_1 concatenated with the HMAC input text.
+    HMAC Step 6: buffer_3 = function H with buffer_2 as input.
+    HMAC Step 7: buffer_4 = K0 XOR opad.
+    HMAC Step 8: buffer_5 = buffer_3 concatenated with buffer_4.
+    HMAC Step 9: result   = function H with buffer_5 as input.
+
+14. Let H_x be leftmost 8 bytes of the HMAC result buffer.
+15. Client sends (A_x,H_x) to the server.
+
+16. Server uses key KAB_s with HMAC on A_x, take the leftmost 8 bytes of HMAC's
+    output result buffer and if it matches the H_x it received from the client,
+    authentication passes.
+
+17. Server uses key KAB_s and nonce N_s in ChaCha20 to decrypt A_x, revealing
+    the user's long-term public key A.
+
+18. Server comes up with an index for that newly connected user, uses key KBA_s
+    and nonce N_s in ChaCha20 to encrypt the index, also computes a Schnorr
+    signature on this packet's 8-byte ID and sends the user's encrypted index
+    along with that signature.
+
+Upon a successful Login Handshake, the server and client destroy the short-term
+shared secret and keys and use each others' long-term public keys to compute
+a shared secret X that will last for the entire user session, extracting the
+same 4 cryptography artifacts as they did from the short-term shared secret.
