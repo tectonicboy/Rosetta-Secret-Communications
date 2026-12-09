@@ -285,75 +285,20 @@ Examples are HMAC and obtaining a Diffie-Hellman shared secret.
 
 Currently, Argon2id only works with one pass, which is sufficient for security.
 
-The RFCs that the implementation of various algorithms is taken from:
+Implementation of various cryptography algorithms is taken from:
 
 ChaCha20 - RFC 8439
 BLAKE2b  - RFC 7693
 Argon2id - RFC 9106
-HMAC     - NIST.FIPS.198-1
 
-For the other algorithms:
+Furthermore, these cryptography algorithms are described in Chapter IX:
 
-- Diffie-Hellman modulus M and prime factor Q: M is a ≈ 3070-bit prime positive
-  integer and Q is a ≈ 320-bit prime positive integer exactly dividing (M - 1).
-  The bit width of these two can vary, that is just what the system uses now.
-
-- Diffie-Hellman generator is given by the formula: G = [2^ ((M - 1) / Q)] mod M
-
-- Generating a private key is simply grabbing pseudorandom bytes from a source
-  that is deemed adequate from a security standpoint, in this case from the
-  standard /dev/urandom file on GNU/Linux. Generating a 320-bit private key
-  simply means grabbing 320 bits from that pseudorandom source and setting the
-  highest bit to 1, to make sure it really is 320-bit.
-
-- Generating a public key "A", from a private key "a", is done with the formula:
-  A = G^a mod M
-
-- Computing a shared secret on multiple sides.
-
-  In order for Alice and Bob, both in possession of the same Diffie-Hellman M, Q
-  and G, to generate the same shared secret "X" on both sides, given Bob's
-  private/public keys (b, B) and Alice's pair (a, A) and Bob holding Alice's
-  public key, while Alice holds Bob's public key:
-
-    Bob's shared secret: X = A^b mod M
-  Alice's shared secret: X = B^a mod M
-
-  Of course, their public keys must have been computed with the same M, Q and G.
-
-- Generating and validating a Schnorr Signature for authentication:
-
-Let:
-
-(a, A) - Alice's private/public key pair;
-     M - the diffie-hellman modulus;
-     Q - the prime number that exactly divides (M - 1);
-     G - the diffie-hellman generator;
-
-1. Call BLAKE2B{64} with input - whatever we're signing.
-   The produced 64-byte hash of this is called the prehash PH.
-
-2. Call BLAKE2B{64} with input - the signer's private key concatenated with the
-   prehash, reduce the result of this modulo (Q - 1), add 1. Yields secret k:
-
-   k = [BLAKE2B{64}(a||PH) mod (Q - 1)] + 1
-
-3. Compute R = G^k mod M
-4. Compute e = BLAKE2B{64}(R||PH), truncated to bitwidth of Q.
-5. Compute s = ( k + ((Q - a) × e) ) mod Q
-
-The signature itself is (s, e).
---------------------------------------------------------------------------------
-To validate against public key A and whatever was signed, the receiver:
-
-1. checks that 0 <= s < Q, and that e has the expected bitwidth (that of Q).
-2. Computes the prehash PH as in step 1 for signature generation.
-3. Computes R = (G^s * A^e) mod M. This is: [(G^s mod M) * (A^e mod M)] mod M
-4. Computes val_e = BLAKE2B{64}(R||PH), truncated to bitwidth of Q.
-
-   Check that val_e is equal to e. If it is, validation passes.
-   Under any other circumstances, signature validation fails.
---------------------------------------------------------------------------------
+- HMAC authentication code.
+- Finding the Diffie-Hellman primes M and Q, and calculating the generator G.
+- Generating private and public keys.
+- Checking for validity the form of a public key.
+- Obtaining a shared secret between 2 sides with their public/private key pairs.
+- Generating and validating a Schnorr Signature for authentication.
 
 3. Source file contents summary for the custom libraries.
 =========================================================
@@ -1721,7 +1666,7 @@ Rosetta server is attempted to be established, upon which, the user's public
 key is sent to the server in encrypted form, via a short term pair of keys.
 
 The user login procedure is as follows:
-
+---------------------------------------------------------------------
 1. User enters their password. Sanitize its length, zero extend it to 16 bytes.
 2. Load the user's public key A, feed it to Blake2b, output is a 64-byte hash.
 3. Load S, concatenate it with the hash (after S itself), gives Argon2id's Salt.
@@ -1735,11 +1680,12 @@ The user login procedure is as follows:
     - output: Decrypted user's private key, a, revealed.
 8. Compute a public key A' from the revealed private key: A' = G^a mod M
 9. If A' exactly matches the stored user's public key A, login succeeds.
+---------------------------------------------------------------------
 
 Upon a successful login, the Login Handshake with the server begins.
 
 The Login Handshake with the server is as follows:
-
+---------------------------------------------------------------------
 1.  Client generates a new, short-term pair of public/private keys (A_s,a_s)
     in exactly the same way as the long-term key pair was created.
 
@@ -1804,8 +1750,269 @@ The Login Handshake with the server is as follows:
     and nonce N_s in ChaCha20 to encrypt the index, also computes a Schnorr
     signature on this packet's 8-byte ID and sends the user's encrypted index
     along with that signature.
+---------------------------------------------------------------------
 
 Upon a successful Login Handshake, the server and client destroy the short-term
 shared secret and keys and use each others' long-term public keys to compute
 a shared secret X that will last for the entire user session, extracting the
 same 4 cryptography artifacts as they did from the short-term shared secret.
+
+28. Chatrooms: Creating, joining, leaving and closing them.
+===========================================================
+
+A chat room is required by design in order for secret communication to take
+place between 2 or more user entities. They are not listed anywhere and the name
+of a chat room ought to have been agreed upon by its participants in secret
+ahead of time, as well as what codenames they will use while talking in it.
+When a user creates a chat room, they become the room owner and nobody else is
+in the room at first. Invitations do not exist, the intended participants must
+know when the room will be live ahead of time, what it will be called and their
+agreed codenames, in order to join the chat room.
+
+Suppose Alice joins a room and Bob was already in it. The following takes place:
+---------------------------------------------------------------------
+1. Server sends Alice's public key (A) to Bob and Bob's public key (B) to Alice.
+
+2. Alice and Bob generate the same Diffie-Hellman shared secret:
+
+    Alice: X = B^a mod M
+    Bob  : X = A^b mod M
+
+    where a and b are Alice's and Bob's private keys respectively.
+
+3. Alice and Bob both extract 32-byte keys KAB and KBA, one for each direction:
+
+    Alice: KAB = X[0 .. 31]  and  KBA = X[32 .. 63], swap KAB with KBA if A < B.
+    Bob  : KBA = X[0 .. 31]  and  KAB = X[32 .. 63], swap KAB with KBA if A > B.
+
+    The swapping makes sure both KBA and KAB are the same on both sides.
+
+
+4. Alice & Bob extract a ChaCha Nonce from the shared secret X's next 16 bytes.
+
+    Alice: Nonce = X[64 .. 79]
+    Bob  : Nonce = X[64 .. 79]
+---------------------------------------------------------------------
+
+This 4-step process is carried out each time two users meet in a chat room,
+regardless of whether they've met before or not. If a user joins a chat room
+and there were 2 or more people in it present already, the exact same 4-step
+procedure takes place, between the new joiner and each existing room guest.
+After this process, a new joiner and the already-existing room guests at the
+time the user joined are now able to talk to each other.
+
+When a user exits a chat room who was not the room owner, the session artifacts
+they had with the room's other participants are erased. If the owner of a chat
+room (the user who created it) leaves it, the room is closed and everyone else
+who was in the room at that time is kicked from it.
+
+When a user leaves or is kicked out of a room due to it being closed by the
+room owner, their cryptographic artifacts with the server remain active, so that
+the user can now choose to create/join another chat room.
+
+29. Messages: 2-layer encryption, client + server authentication, nonces.
+=========================================================================
+
+Suppose Alice sends a message to a chat room with Bob, Carol and Fred in it:
+---------------------------------------------------------------------
+1. Alice draws a new pseudorandom 32-byte one time use cryptographic key K.
+
+2. Alice invokes chacha20 to encrypt key K for each recipient. Using the session
+   key pair she has with them (KBA/KAB, KCA/KAC, KFA/KAF for Bob, Carol and Fred
+   respectively) from the shared secret she computed with each of them, she
+   generates a different encrypted version of key K that can only be decrypted &
+   used by that particular recipient. One chacha20 call with input K for each
+   recipient, giving the keys KB for Bob, KC for Carol and KF for Fred.
+
+   Whether one or the other session key (e.g. KAB or KBA, for Alice and Bob) is
+   used depends on who was in the chat room first. The user who was in the room
+   first gets to use KAB to encrypt toward the new joiner, new joiner using KAB
+   to decrypt messages from whoever was there first. Thus, whoever is joining
+   the chat room uses KBA to encrypt toward the other user, with the other user
+   using KBA to decrypt from the new joiner. In this case, Alice will use keys
+   KBA, KCA, KFA to encrypt key K towards Bob, Carol and Fred respectively.
+
+   The chacha nonces were also extracted from the respective shared secrets.
+   Reusing the same nonce with the same key is prohibited and a huge security
+   hole, thus a nonce counter is used to avoid that. The sender increments that
+   nonce's counter when encrypting, the receiver increments that same nonce's
+   counter when decrypting, keeping the nonce symmetric by keeping the counter
+   itself symmetric. Two sets of counters are maintained by each pair of users
+   to avoid a bug where, if they only had 1 counter each and sent a message to
+   each other at the same time, the receiving end will use a nonce that was
+   incremented too many times (due to that receiver sending their own message at
+   the same time which itself incremented the nonce counter, which is now not
+   the same count the sender used for the message they sent).
+
+   No chacha counter is needed for this set of invocations, so the full 16-byte
+   nonce is used, its fourth 4-byte chunk taking the place of the 32-bit counter
+   in the chacha20 state matrix.
+
+   So, Alice does:
+
+   - ChaCha20 on key K with key KBA, yields key KB. +1 Bob_send nonce counter.
+   - ChaCha20 on key K with key KCA, yields key KC. +1 Carol_send nonce counter.
+   - ChaCha20 on key K with key KFA, yields key KF. +1 Fred_send nonce counter.
+
+3. Alice invokes chacha20 for each recipient again, this time to encrypt her
+   message itself, using the key K and the incremented Nonce with each receiver.
+   A chacha20 counter is used here, since a message can be more than 1 chunk of
+   64 bytes, so Alice uses the 12 least significant bytes of the incremented
+   Nonces here as the chacha20 nonces. Alice increments the "sending nonce
+   counter" with each recipient again. We end up with a different encrypted
+   version of Alice's message for each recipient.
+
+4. Alice constructs the payload's associated data (AD), which consists of slots,
+   one slot for each message recipient, in this case 3 AD slots.
+
+   Each AD slot contains:
+
+      - room codename of that receiver;
+      - yielded key (encrypted version of key K) for that receiver;
+      - that receiver's version of the encrypted message sent by Alice.
+
+   The message length is known, as well as the length of the encrypted keys
+   and user codenames. The number of AD slots is known too (number of people
+   currently in the chat room besides Alice), thus the length of the Associated
+   Data section of the payload, in bytes, is calculatable easily.
+
+5. Add to the payload the packetID identifying constant for this recognized
+   payload, Alice's own USER INDEX so the server can identify her, and the size
+   of her message in bytes, so the size of the AD becomes calculatable.
+
+6. Alice computes a Schnorr signature on the entire payload and attaches that
+   signature to the end of the payload.
+
+   The final payload looks like this:
+
+ Main packet structure:
+
+================================================================================
+| packetID 30 |  user_ix  |  TXT_LEN   |    AD   |          Signature1         |
+|=============|===========|============|=========|=============================|
+|   8 bytes   |  8 bytes  |  8 bytes   | L bytes |         SIGNATURE_LEN       |
+--------------------------------------------------------------------------------
+
+ AD - Associated Data, of length L bytes: Slots T = 1 to T = (num_guests - 1):
+
+            < encrypted >< encrypted >                < encrypted >< encrypted >
+================================================================================
+| codename_1| encr_key_1 | encr_msg_1| ... |codename_T| encr_key_T | encr_msg_T|
+|===========|============|===========|=====|==========|============|===========|
+|  8 bytes  |  X bytes   |  TXT_LEN  | ... | 8 bytes  |  X bytes   |  TXT_LEN  |
+--------------------------------------------------------------------------------
+
+ L = (users in chatroom - 1) * (SMALL_LEN + ONE_TIME_KEY_LEN + TXT_LEN)  (bytes)
+ X = ONE_TIME_KEY_LEN = 32  (bytes)
+ SMALL_LEN = 8  (bytes)
+ SIGNATURE_LEN = ((2 * sizeof(bigint)) + (2 * PRIVKEY_LEN))  (bytes)
+ PRIVKEY_LEN = 40  (bytes).
+
+ 7. Server validates Alice's signature and computes its own signature on the
+    whole payload, including Alice's signature bytes, attaches its signature to
+    the end of the payload, replaces Alice's index in the payload with her room
+    codename, finds everyone else in her chat room and sends the new payload,
+    now with the server signature and Alice's codename, to each of them by
+    adding it as a pending message for them and sending it as a polling reply
+    after each user's next poll request comes in.
+
+8. When Carol (and everyone else, analogously) receives Alice's message:
+
+    - Carol sees the PacketID, so it knows it's a payload with a sent message.
+
+    - Carol first validates the server's signature.
+
+    - Carol finds the codename of the message sender & validates the sender's
+      signature with their public key, in this case Alice's public key.
+
+    - Carol examines the Associated Data and finds her own codename, locating
+      her own slot in the AD.
+
+    - Carol grabs her yielded key KC from her slot in AD.
+
+    - Carol deciphers the message-encrypting key by invoking chacha20 with the
+      key KC as input, 16-byte chacha nonce (kept symmetric with nonce counters
+      as explained in step 2) and no chacha counter, and using session key KAC
+      as the chacha key. This reveals the original one time use key K.
+
+    - Carol deciphers the encrypted message contained in her AD slot by invoking
+      chacha20 again, this time using the revealed key K as chacha key, 12-byte
+      nonce (incremented once after the previous chacha usage), and a chacha
+      counter.
+
+   Every other recipient of Alice's message does the same analogously.
+---------------------------------------------------------------------
+
+30. Generating & validating cryptographic signatures for authentication.
+========================================================================
+
+Let:
+
+(a, A) - Alice's private/public key pair;
+     M - the diffie-hellman modulus;
+     Q - the prime number that exactly divides (M - 1), known as prime order.
+     G - the diffie-hellman generator;
+
+1. Call BLAKE2B{64} with input - whatever we're signing.
+   The produced 64-byte hash of this is called the prehash PH.
+
+2. Call BLAKE2B{64} with input - the signer's private key concatenated with the
+   prehash, reduce the result of this modulo (Q - 1), add 1. Yields secret k:
+
+   k = [BLAKE2B{64}(a||PH) mod (Q - 1)] + 1
+
+3. Compute R = G^k mod M
+4. Compute e = BLAKE2B{64}(R||PH), truncated to bitwidth of Q.
+5. Compute s = ( k + ((Q - a) * e) ) mod Q
+
+The signature itself is (s, e).
+--------------------------------------------------------------------------------
+To validate against public key A and whatever was signed, the receiver:
+
+1. checks that 0 <= s < Q, and that e has the expected bitwidth (that of Q).
+2. Computes the prehash PH as in step 1 for signature generation.
+3. Computes R = (G^s * A^e) mod M. This is: [(G^s mod M) * (A^e mod M)] mod M
+4. Computes val_e = BLAKE2B{64}(R||PH), truncated to bitwidth of Q.
+5. Check that val_e is equal to e. If it is, signature validation passes.
+--------------------------------------------------------------------------------
+
+31. Future security hardening opportunities.
+============================================
+
+Critical, fix first before reaching production grade:
+-----------------------------------------------------
+
+- The public key check has some issue where it's not passing for valid keys.
+  Currently commented out in the code. Find out why that's happening and fix it.
+
+- Nonce counters are good, but since the nonces come from the shared secrets,
+  which come from the long-term public/private key pairs, it means the shared
+  secret is always the same, thus the starting nonce is always the same. Which
+  means, there is in fact still some nonce reuse, AND it's reused with the same
+  key KAB/KBA, since that comes from the same shared secret too.
+
+  Cryptography stack exchange folks told me it's not as big of an issue as it
+  sounds, but still, fix this by having saved nonce counters in user save files,
+  two saved nonce counters per person they've met before (identified with their
+  long-term public key). Come up with what happens if a save file is corrupted
+  and the wrong nonce counter is used.
+
+- Server's public IP address is hardcoded in client communication source code.
+  Make it not so visible, perhaps in a file that gets updated to a new server IP
+  address by means of releasing a new update for Rosetta & users downloading it.
+
+Secondary issues, may remain unfixed without consequences:
+----------------------------------------------------------
+
+- Cryptographic artifacts that the security scheme says should be zeroed out in
+  memory are not actually zeroed out in some places, and the current function
+  that does so is ugly, with an empty __asm__ inline assembly code snippet
+  acting as a memory barrier and volatile pointer arguments, and some strange
+  function attributes. Does it have to be that ugly? Also, make sure it's called
+  for each memory buffer holding a cryptographic artifact in need of erasing.
+
+- Some cryptography algorithms are not constant time, leading to possible side
+  channel attacks. Those would be next to impossible to carry out in practice.
+
+- Look into elliptic curve cryptography. It provides the same security as DH,
+  but with shorter keys and thus shorter operation time.
