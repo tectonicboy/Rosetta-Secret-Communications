@@ -104,6 +104,8 @@ CHAPTER X: Advanced system performance analysis & optimizations...........
 CHAPTER XI: Future plans & potential for the project......................
 34. Kernel bypass networking..............................................
 35. Emergency radio communicator embedded device..........................
+36. Full VPN system as a Rosetta client...................................
+37. Question the design of polling........................................
 
 ################################################################################
 ################################################################################
@@ -2092,5 +2094,80 @@ CHAPTER XI: Future plans & potential for the project
 34. Kernel bypass networking.
 =============================
 
+Kernel bypass networking is a technique for reducing the latency of transmitting
+and receiving a network packet by not entering the regular network protocol code
+path in the linux kernel at all, and instead bypassing it and receiving fresh
+raw full ethernet frames. Ethernet, IP and TCP/UDP headers must be constructed
+and parsed manually, either by using an off the shelf library or writing one's
+own protocol implementation.
+
+DPDK is the crown jewel of this network optimization technique. It's implemented
+for some AWS network cards and some others. It unhooks the network card from the
+kernel's control completely, thus a second network card is needed which will be
+handling regular network traffic normally.
+
+The other programming interface for kernel bypass networking is AF_XDP sockets.
+It's part of the Linux Sockets API and, as with DPDK, one has to make sure it is
+fully implemented for a given network card model.
+
+Other than optimizing greatly the latency of transmitting and receiving network
+packets, kernel bypass networking allows for advanced network tooling to be
+implemented, as you have full control over the packets with all headers, instead
+of the OS handling that for you and leaving only payload construction handling
+and syscall sending/receiving to you.
+
+A special linux command unhooks the network card from its normal device driver
+and then another command loads the kernel module for handling the NIC with the
+kernel bypass path and the DPDK API available for programming it. Multiple
+transmit and receive queues are available and can send in parallel, which can be
+handled with multithreading using atomics.
+
+It would be beneficial to implement kernel-bypass networking for the Rosetta
+server, rather than for the client, since we can't guarantee that the users will
+have a device with a compatible network card for which DPDK or AF_XDP has been
+implemented, but we can guarantee that for the server. Also, the server takes
+the combined load of all clients, so it's under a much greater workload than the
+Rosetta client by design.
+
 35. Emergency radio communicator embedded device.
 =================================================
+
+This would be a deep dive into embedded systems engineering. A small handheld
+device that users can hold, communicating with each other by means of a relay
+hardware mechanism (antenna) that could be mountained on a drone that stays
+flying up in the air, or uses existing antennas built atop mountains.
+
+This would be used as a backup communication device if internet infrastructure
+fails or is destroyed during an apocalyptic event. If the relay antenna is a
+drone that each person deploys high up somehow, then the users of Rosetta would
+no longer have to rely on ANY existing telecommunication infrastructure at all.
+
+Staying on the topic of embedded systems, another use case of a Rosetta client
+and server would be for military or intelligence gathering devices. A swarm of
+drones that reports back to a command center or a mothership, for instance.
+The drones could receive controlling commands in secret that way.
+
+36. Full VPN system as a Rosetta client.
+========================================
+
+This would involve intercepting and capturing fully built ethernet frames from
+the OS, for example using a linux kernel module, and then making these completed
+packets the encrypted payload of a new network packet, that will then be sent
+by Rosetta using normal Linux sockets. Since Rosetta already has the mechanism
+for encrypted and authenticated telecommunication ready, this would be feasible,
+with the only remaining challenge being the interception and capture of network
+packets built by the OS and re-sending them as the payload of new packets.
+
+37. Question the design of polling.
+===================================
+
+Currently, each client sends a poll packet to the server every 100 milliseconds.
+Some people have seen polling in general as a wasteful design, because most of
+these polling request turn out to have been needless in the end.
+
+The Linux Sockets API already has programming interfaces and functions to carry
+out send and receive operations without busy active manual polling. Functions
+for this include poll() and epoll(). May look into having this for the clients.
+
+END OF DOCUMENTATION
+--------------------------------------------------------------------------------
