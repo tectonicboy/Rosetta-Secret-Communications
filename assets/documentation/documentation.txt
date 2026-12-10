@@ -2016,3 +2016,81 @@ Secondary issues, may remain unfixed without consequences:
 
 - Look into elliptic curve cryptography. It provides the same security as DH,
   but with shorter keys and thus shorter operation time.
+
+CHAPTER X: Advanced system performance analysis & optimizations
+--------------------------------------------------------------------------------
+
+32. Current state of Rosetta's performance and small optimizations.
+===================================================================
+
+After using Linux Perf, flamegraphs and Top-down microarchitecture analysis
+methodology on my Fedora laptop with a 13th gen intel core i7 CPU with a Raptor
+Lake architecture, which is basically the same as Tiger Lake, the part of the
+running Rosetta server and client that takes up the largest percentage of the
+total runtime is generating and validating Schnorr signatures (due to polling
+every 100 milliseconds), which boils down to Montgomery Modular Multiplication.
+
+Montgomery Modular Multiplication is already written using intrinsics to emit
+special x86_64 assembly instructions (ADCX and MULX) that don't touch the CPU
+carry flag. I also transformed the 2 call sites to Montgomery Powering in the
+signature validation function in cryptolib.h so that it does 1 interleaved call
+which ends up calling an interleaved Montgomery Multiplication wherever possible
+which in turn interleaves the inner loop of the multiplication. This resulted in
+a further 10% latency reduction of validating signatures.
+
+Validating signatures is more expensive than generating them, as it involves two
+montgomery powering calls, where signature generation only does one such call.
+
+Another source of performance insights has been GCC optimization reporting. It
+is turned on by passing command line switches to GCC, such as:
+
+-fopt-info-vec-optimized
+-fopt-info-loop-optimized
+
+Then GCC informs us of stuff like a loop that only got partially vectorized, as
+in, a normal scalar version of it and a vectorized version of it got emitted by
+the compiler, typically because __restrict__ was not used properly, or at all,
+on the buffers the loop accesses.
+
+This was the case for one of the loops in chacha20, after I moved the loop into
+its own function that takes as input arguments pointers to the buffers the loop
+operates on, as __restrict__ pointers, the compiler optimization report suddenly
+stopped reporting that it had to emit 2 different versions of the loop and now
+only emits the vectorized version - a successful optimization revealed by
+reading the GCC compiler optimization reports.
+
+Wall clock time of a code region is measured by surrounding it with 2 calls to
+clock_gettime(CLOCK_MONOTONIC_RAW, ...), as that particular function on modern
+GNU/Linux systems is implemented as a fast memory read, without system calls or
+any transition to kernel space or context switches, the current time is mapped
+to a piece of memory for each process by the kernel, so that function does a
+quick memory read, that's all. It's adequate for measuring with a sensitivity of
+less than 1 microsecond, which means if something takes 1 microsecond or longer,
+this function is adequate to be used for measuring exactly how long it took.
+
+All performance measurement, analysis & optimization work's auxilliary files,
+collected data, dumps, graphs, etc. are in the performance-analysis directory.
+
+33. Detailed optimization experiments & produced write-ups.
+===========================================================
+
+One polished write-up of a detailed performance analysis experiment has been
+produced thus far for Rosetta. It explains the interleaving of the Montgomery
+Modular Multiplication inner loop from a CPU microarchitecture point of view and
+presents evidence items gathered using profiling tools like LLVM Machine Code
+Analyzer and Top-down microarchitecture analysis methodology, to explain WHY the
+optimization worked and reduced the latency by a further 10%. It is present as a
+PDF document on my github in a separate repository that collects my polished
+write-ups of such detailed advanced performance analysis experiments.
+
+More fascinating low-level performance analysis experiments & polished write-ups
+are to be done in the future.
+
+CHAPTER XI: Future plans & potential for the project
+--------------------------------------------------------------------------------
+
+34. Kernel bypass networking.
+=============================
+
+35. Emergency radio communicator embedded device.
+=================================================
